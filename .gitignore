@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+
+# Source material (personal photos, original documents): kept locally, not published
+reference/
