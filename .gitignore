@@ -5,3 +5,7 @@ dist/
 
 # Source material (personal photos, original documents): kept locally, not published
 reference/
+
+# Blender working files (previews, the .blend, bake scratch)
+blender/out/
+__pycache__/

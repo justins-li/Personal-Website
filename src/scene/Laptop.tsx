@@ -4,10 +4,11 @@ import * as THREE from 'three'
 import { laptopStickers } from '../data/stickers'
 import { roundedRectGeometry, slabGeometry } from './geometry'
 import { KeyDeck, LAPTOP_ROWS } from './Keys'
-import { ITEMS, rig } from './rig'
+import { LAPTOP_AT, rig } from './rig'
 import { Screen } from './Screen'
 import { Sticker } from './Sticker'
 import { pickHandlers, stickerProps, type ItemProps } from './items'
+import { outlineMaterial, outlineOpacity, outlineTransform } from './outline'
 
 /** HP OmniBook 7, 16-inch: about 35.7 x 24.7 cm (1 unit = 10 cm). */
 const L = {
@@ -38,17 +39,31 @@ export function Laptop(props: ItemProps) {
     [],
   )
 
-  useFrame(() => {
+  // White outline while the laptop can be clicked: enlarged inside-out copies of the base and lid.
+  const rim = useMemo(() => {
+    const material = outlineMaterial(true)
+    // Both slabs are thin along their own y, and that is the direction they are seen from.
+    const of = (geometry: THREE.BufferGeometry) => {
+      geometry.computeBoundingBox()
+      return outlineTransform(geometry.boundingBox!, 0.07, 'y')
+    }
+    return { material, base: of(geo.base), lid: of(geo.lid) }
+  }, [geo])
+
+  useFrame((_, dt) => {
+    rim.material.opacity = THREE.MathUtils.damp(rim.material.opacity, outlineOpacity(clickable, false), 7, dt)
+    rim.material.visible = rim.material.opacity > 0.01
     if (lid.current) lid.current.rotation.x = -rig.laptopLid
     if (glow.current) glow.current.intensity = rig.laptopPower * 1.6
   })
 
   return (
-    <group position={[ITEMS.laptop.x, 0, ITEMS.laptop.z]} rotation-y={ITEMS.laptop.rot} {...pickHandlers(clickable, onFocus)}>
+    <group position={[LAPTOP_AT.x, 0, LAPTOP_AT.z]} rotation-y={LAPTOP_AT.rot} {...pickHandlers(clickable, onFocus)}>
      <group position={[0, 0, -L.depth / 2]}>
       <mesh geometry={geo.base} castShadow receiveShadow>
         <meshStandardMaterial color={SILVER} metalness={0.75} roughness={0.4} />
       </mesh>
+      <mesh geometry={geo.base} material={rim.material} scale={rim.base.scale} position={rim.base.position} renderOrder={3} raycast={() => null} />
       <KeyDeck
         rows={LAPTOP_ROWS}
         width={L.width - 0.46}
@@ -67,6 +82,7 @@ export function Laptop(props: ItemProps) {
         <mesh geometry={geo.lid} castShadow receiveShadow>
           <meshStandardMaterial color={SILVER} metalness={0.75} roughness={0.4} />
         </mesh>
+        <mesh geometry={geo.lid} material={rim.material} scale={rim.lid.scale} position={rim.lid.position} renderOrder={3} raycast={() => null} />
         <mesh geometry={geo.glass} rotation={[Math.PI / 2, 0, 0]} position={[0, -0.0008, L.depth / 2]}>
           <meshStandardMaterial color="#020203" roughness={0.3} />
         </mesh>
@@ -79,6 +95,10 @@ export function Laptop(props: ItemProps) {
         />
         <pointLight ref={glow} position={[0, -0.9, L.depth * 0.45]} color="#9fb6ff" intensity={0} distance={3.6} decay={1.6} />
 
+        {/* Turned half a turn about the lid's centre: the stickers read upright from the
+            front of the desk when the lid is shut (and are upside down when it is open). */}
+        <group position={[0, 0, L.depth / 2]} rotation-y={Math.PI}>
+        <group position={[0, 0, -L.depth / 2]}>
         <Suspense fallback={null}>
           {laptopStickers.map((s) => (
             <Sticker
@@ -89,6 +109,8 @@ export function Laptop(props: ItemProps) {
             />
           ))}
         </Suspense>
+        </group>
+        </group>
       </group>
      </group>
     </group>

@@ -1,20 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { STICKER_SETS, bottleStickers, type StickerDocument } from './data/stickers'
+import { ENTRIES, FOCUS_IDS, SPOTS, entryById, type FocusId } from './data/spots'
+import type { StickerDocument } from './data/stickers'
 import { Scene } from './scene/Scene'
-import { IPAD_OPEN, LAPTOP_OPEN, POSES, rig, type ItemId } from './scene/rig'
+import { LAPTOP_OPEN, POSES, rig } from './scene/rig'
 import { DocumentViewer } from './ui/DocumentViewer'
-import { StickerPanel } from './ui/StickerPanel'
+import { Letter } from './ui/Letter'
+import { Loader } from './ui/Loader'
+import { StartGate } from './ui/StartGate'
+import { StickyNote } from './ui/StickyNote'
+import { Tracker } from './ui/Tracker'
 
 /**
- * Debug shortcuts: ?focus=ipad|laptop|bottle jumps straight to inspecting that
- * object, ?phase=open skips the power-on, ?select=<sticker id> opens that
- * sticker, ?all=0 turns "Display all" off, and any rig value can be pinned,
- * e.g. ?phase=open&ipadLid=1&azimuth=2.2.
+ * Debug shortcuts: ?focus=<spot id> (laptop, classes, pennant, medal, bottle,
+ * frisbee, violin, plaque, goggles) jumps straight to inspecting it,
+ * ?phase=open skips the START page and the opening, ?select=<entry id> opens that
+ * entry's note, ?found=all marks everything as found, ?letter=<0 to 1> opens the
+ * letter held at that point of its animation, and any rig value can be pinned, e.g.
+ * ?phase=open&laptopLid=1&azimuth=0.4.
  */
 const params = new URLSearchParams(window.location.search)
-const startFocus = (['ipad', 'laptop', 'bottle'] as const).find((id) => id === params.get('focus')) ?? null
+const startFocus = FOCUS_IDS.find((id) => id === params.get('focus')) ?? null
 const skipIntro = startFocus !== null || params.get('phase') === 'open'
+const letterAt = params.has('letter') ? Number(params.get('letter')) : undefined
 
 function applyRigOverrides() {
   for (const key of Object.keys(rig) as (keyof typeof rig)[]) {
@@ -23,35 +31,36 @@ function applyRigOverrides() {
   }
 }
 
-/** Rig values for the overview and for inspecting each object. */
-const OVERVIEW = { ipadLid: IPAD_OPEN, laptopLid: LAPTOP_OPEN, ipadPower: 1, laptopPower: 1, bottleLift: 0, sway: 0 }
-const INSPECT: Record<ItemId, Partial<typeof rig>> = {
-  ipad: { ipadLid: 0, ipadPower: 0, sway: 0.25 },
-  laptop: { laptopLid: 0, laptopPower: 0, sway: 0.25 },
-  bottle: { bottleLift: 1 },
-}
+/** Rig values on the overview, and what inspecting the laptop changes. */
+const OVERVIEW = { laptopLid: LAPTOP_OPEN, laptopPower: 1, sway: 0, booksOpen: 0, fog: 0, fogHold: 0 }
+/** The START page: the room far back in fog, held tight around the laptop, which is already on. */
+const START_PAGE = { ...OVERVIEW, ...POSES.intro, fog: 1, fogHold: 1 }
+/** How long the opening takes: the camera closes in and the fog lifts over the same seconds. */
+const OPENING_S = 4.6
+const LAPTOP_SHUT = { laptopLid: 0, laptopPower: 0 }
+/** How much the camera follows the pointer while something is inspected. */
+const SWAY = { laptop: 0.25, other: 0.12 }
 
-/** Radians of bottle spin per pixel of scroll (or of touch swipe). */
-const SCROLL_SPIN = 0.0045
-const SWIPE_SPIN = 0.012
+/** A spot with a single entry opens its note straight away. */
+const onlyEntry = (id: FocusId) => (SPOTS[id].entries.length === 1 ? SPOTS[id].entries[0].id : null)
 
-/** The spin that turns a bottle sticker to face the camera, nearest to the current spin. */
-function spinFacing(id: string): number | null {
-  const sticker = bottleStickers.find((s) => s.id === id)
-  if (!sticker) return null
-  const want = -(sticker.angle * Math.PI) / 180
-  const turns = Math.round((rig.bottleSpin - want) / (Math.PI * 2))
-  return want + turns * Math.PI * 2
-}
+/** Every entry's id. The count starts from nothing on each load (nothing is remembered between visits). */
+const ALL_FOUND = ENTRIES.map((e) => e.id)
 
 export default function App() {
-  const [focus, setFocus] = useState<ItemId | null>(null)
+  const [ready, setReady] = useState(false)
+  const [focus, setFocus] = useState<FocusId | null>(null)
   const [busy, setBusy] = useState(true)
-  const [selected, setSelected] = useState<string | null>(params.get('select'))
-  const [displayAll, setDisplayAll] = useState(params.get('all') !== '0')
+  const [selected, setSelected] = useState<string | null>(params.get('select') ?? (startFocus && onlyEntry(startFocus)))
+  const [found, setFound] = useState<string[]>(() => (params.get('found') === 'all' ? ALL_FOUND : []))
+  const [visited, setVisited] = useState<FocusId[]>(() => (startFocus ? [startFocus] : []))
+  /** False while the START page is up. */
+  const [started, setStarted] = useState(skipIntro)
+  /** The letter, when open, and where on the screen its envelope flew out from. */
+  const [letter, setLetter] = useState<{ from: DOMRect | null } | null>(letterAt === undefined ? null : { from: null })
+  const [letterRead, setLetterRead] = useState(false)
   const [openDoc, setOpenDoc] = useState<StickerDocument | null>(null)
   const timeline = useRef<gsap.core.Timeline | null>(null)
-  const spinTarget = useRef(rig.bottleSpin)
 
   const play = useCallback((build: (tl: gsap.core.Timeline) => void) => {
     timeline.current?.kill()
@@ -60,81 +69,86 @@ export default function App() {
     timeline.current = tl
   }, [])
 
-  const spinTo = useCallback((angle: number, duration: number) => {
-    spinTarget.current = angle
-    gsap.to(rig, { bottleSpin: angle, duration, ease: 'power2.out', overwrite: 'auto' })
-  }, [])
-
-  // Opening scene: the camera drifts in and both screens power on.
+  // Once the room has loaded it waits on the START page. START plays the opening: from that wide view
+  // in fog, the camera closes in on the opening frame while the fog lifts outward from the laptop.
   useEffect(() => {
+    if (!ready || !started) {
+      Object.assign(rig, START_PAGE)
+      return
+    }
     if (skipIntro) {
       Object.assign(rig, OVERVIEW, POSES.overview)
-      if (startFocus) Object.assign(rig, INSPECT[startFocus], POSES[startFocus])
-      const facing = selected && startFocus === 'bottle' ? spinFacing(selected) : null
-      if (facing !== null) rig.bottleSpin = facing
+      if (startFocus) Object.assign(rig, POSES[startFocus], startFocus === 'laptop' ? LAPTOP_SHUT : null, startFocus === 'classes' ? { booksOpen: 1 } : null)
       applyRigOverrides()
       setFocus(startFocus)
       setBusy(false)
       return
     }
-    Object.assign(rig, OVERVIEW, POSES.intro, { ipadPower: 0, laptopPower: 0 })
     play((tl) => {
-      tl.to(rig, { ...POSES.overview, duration: 3.4, ease: 'power2.out' }, 0)
-        .to(rig, { ipadPower: 1, duration: 2.4, ease: 'power1.inOut' }, 0.9)
-        .to(rig, { laptopPower: 1, duration: 2.4, ease: 'power1.inOut' }, 1.3)
-        .call(() => setBusy(false), [], 2.6)
+      // One tween moves the camera and lifts the fog, so they keep pace and end together.
+      tl.to(rig, { ...POSES.overview, fog: 0, duration: OPENING_S, ease: 'power2.inOut' }, 0)
+        // The fog first loosens from its tight hold on the laptop.
+        .to(rig, { fogHold: 0, duration: 1.6, ease: 'power1.inOut' }, 0)
+        .call(() => setBusy(false), [], OPENING_S - 0.4)
     })
     return () => {
       timeline.current?.kill()
     }
-    // Runs once: `selected` is only read for the debug shortcut.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [play])
+  }, [ready, started, play])
 
-  /** Close or lift the object and move the camera in to its stickers. */
+  /**
+   * Move in on a thing, from the overview or straight from another thing, and open one of its
+   * entries if given. The laptop also folds its lid down to show its stickers.
+   */
   const inspect = useCallback(
-    (id: ItemId) => {
+    (id: FocusId, entry?: string) => {
+      if (focus === id) {
+        if (entry) setSelected(entry)
+        return
+      }
+      const from = focus
       setFocus(id)
       setSelected(null)
       setBusy(true)
+      setVisited((seen) => (seen.includes(id) ? seen : [...seen, id]))
       play((tl) => {
-        if (id === 'bottle') {
-          tl.to(rig, { bottleLift: 1, duration: 1.5, ease: 'power2.inOut' }, 0).to(
-            rig,
-            { ...POSES.bottle, duration: 1.9, ease: 'power2.inOut' },
-            0,
-          )
-        } else {
-          const lid = id === 'ipad' ? 'ipadLid' : 'laptopLid'
-          const power = id === 'ipad' ? 'ipadPower' : 'laptopPower'
-          tl.to(rig, { [power]: 0, duration: 0.45, ease: 'power1.out' }, 0)
-            .to(rig, { [lid]: 0, duration: 1.5, ease: 'power2.inOut' }, 0.3)
-            .to(rig, { ...POSES[id], sway: 0.25, duration: 2.5, ease: 'power2.inOut' }, 0.2)
+        // Coming from another thing: that one goes back to how it stands on the overview.
+        if (from === 'laptop') {
+          tl.to(rig, { laptopLid: LAPTOP_OPEN, duration: 1.5, ease: 'power2.inOut' }, 0.3).to(rig, { laptopPower: 1, duration: 1.2, ease: 'power1.inOut' }, 1.3)
         }
-        tl.call(() => setBusy(false))
+        if (from === 'classes') tl.to(rig, { booksOpen: 0, duration: 1.2, ease: 'power2.inOut' }, 0)
+        if (id === 'laptop') {
+          tl.to(rig, { laptopPower: 0, duration: 0.45, ease: 'power1.out' }, 0)
+            .to(rig, { laptopLid: 0, duration: 1.5, ease: 'power2.inOut' }, 0.3)
+            .to(rig, { ...POSES.laptop, sway: SWAY.laptop, duration: 2.5, ease: 'power2.inOut' }, 0.2)
+        } else {
+          tl.to(rig, { ...POSES[id], sway: SWAY.other, duration: 1.7, ease: 'power2.inOut' }, 0)
+          // The row of books parts once the camera is most of the way there.
+          if (id === 'classes') tl.to(rig, { booksOpen: 1, duration: 1.5, ease: 'power2.inOut' }, 0.9)
+        }
+        // The note is slapped on as the camera arrives.
+        tl.call(() => {
+          setBusy(false)
+          setSelected(entry ?? onlyEntry(id))
+        })
       })
     },
-    [play],
+    [focus, play],
   )
 
-  /** Put the object back and return to the overview. */
+  /** Return to the overview. */
   const back = useCallback(() => {
     if (!focus) return
     setBusy(true)
     setSelected(null)
     play((tl) => {
-      if (focus === 'bottle') {
-        tl.to(rig, { ...POSES.overview, duration: 1.9, ease: 'power2.inOut' }, 0).to(
-          rig,
-          { bottleLift: 0, duration: 1.5, ease: 'power2.inOut' },
-          0.2,
-        )
-      } else {
-        const lid = focus === 'ipad' ? 'ipadLid' : 'laptopLid'
-        const power = focus === 'ipad' ? 'ipadPower' : 'laptopPower'
+      if (focus === 'laptop') {
         tl.to(rig, { ...POSES.overview, sway: 0, duration: 2.3, ease: 'power2.inOut' }, 0)
-          .to(rig, { [lid]: OVERVIEW[lid], duration: 1.5, ease: 'power2.inOut' }, 0.5)
-          .to(rig, { [power]: 1, duration: 1.6, ease: 'power1.inOut' }, 1.7)
+          .to(rig, { laptopLid: LAPTOP_OPEN, duration: 1.5, ease: 'power2.inOut' }, 0.5)
+          .to(rig, { laptopPower: 1, duration: 1.6, ease: 'power1.inOut' }, 1.7)
+      } else {
+        tl.to(rig, { ...POSES.overview, sway: 0, duration: 1.7, ease: 'power2.inOut' }, 0)
+        if (focus === 'classes') tl.to(rig, { booksOpen: 0, duration: 1.2, ease: 'power2.inOut' }, 0)
       }
       tl.call(() => {
         setFocus(null)
@@ -143,46 +157,49 @@ export default function App() {
     })
   }, [focus, play])
 
-  /** Open a sticker's description; on the bottle, turn it to face the camera. */
-  const select = useCallback(
-    (id: string | null) => {
-      setSelected(id)
-      const facing = id ? spinFacing(id) : null
-      if (facing !== null) spinTo(facing, 0.9)
-    },
-    [spinTo],
-  )
-
   const settled = focus !== null && !busy
+  const note = settled ? entryById(selected) : null
 
-  // While the bottle is up, scrolling (or swiping on touch screens) spins it.
+  // Opening a note counts the entry as found (once per opening, so "deselect all" is not undone by a note that is up).
+  const noteId = note?.id
   useEffect(() => {
-    if (focus !== 'bottle' || busy || openDoc) return
-    spinTarget.current = rig.bottleSpin
-    const inPanel = (e: Event) => e.target instanceof Element && e.target.closest('.panel') !== null
-    const onWheel = (e: WheelEvent) => {
-      if (inPanel(e)) return
-      spinTo(spinTarget.current + e.deltaY * SCROLL_SPIN, 0.6)
+    if (noteId) setFound((ids) => (ids.includes(noteId) ? ids : [...ids, noteId]))
+  }, [noteId])
+
+  /** BACK on a note peels it off. Where the note was the only one, that also leaves the spot. */
+  const closeNote = useCallback(() => {
+    if (focus && onlyEntry(focus)) back()
+    else setSelected(null)
+  }, [focus, back])
+
+  // Escape leaves a spot when no note or document is up (those handle Escape themselves).
+  useEffect(() => {
+    if (!settled || note || openDoc || letter) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') back()
     }
-    let lastX: number | null = null
-    const onTouchMove = (e: TouchEvent) => {
-      if (inPanel(e)) return
-      const x = e.touches[0].clientX
-      if (lastX !== null) spinTo(spinTarget.current + (x - lastX) * SWIPE_SPIN, 0.4)
-      lastX = x
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [settled, note, openDoc, letter, back])
+
+  const foundSet = useMemo(() => new Set(found), [found])
+  const visitedSet = useMemo(() => new Set(visited), [visited])
+
+  /** The tracker's button: "complete all" counts everything as found; pressed again ("deselect all") the count starts over. */
+  const toggleAll = useCallback(() => {
+    const all = found.length >= ALL_FOUND.length
+    setFound(all ? [] : ALL_FOUND)
+    if (all) {
+      // Whatever is being looked at right now still counts as opened.
+      setVisited(focus ? [focus] : [])
+      setLetterRead(false)
     }
-    const onTouchEnd = () => {
-      lastX = null
-    }
-    window.addEventListener('wheel', onWheel, { passive: true })
-    window.addEventListener('touchmove', onTouchMove, { passive: true })
-    window.addEventListener('touchend', onTouchEnd)
-    return () => {
-      window.removeEventListener('wheel', onWheel)
-      window.removeEventListener('touchmove', onTouchMove)
-      window.removeEventListener('touchend', onTouchEnd)
-    }
-  }, [focus, busy, openDoc, spinTo])
+  }, [found, focus])
+
+  const openLetter = useCallback((from: DOMRect) => {
+    setLetter({ from })
+    setLetterRead(true)
+  }, [])
 
   return (
     <main className="stage">
@@ -191,29 +208,38 @@ export default function App() {
         busy={busy}
         onFocus={inspect}
         selected={selected}
-        dimOthers={!displayAll && selected !== null}
-        onSelect={(id) => select(selected === id ? null : id)}
+        dimOthers={note !== null}
+        onSelect={(id) => setSelected(selected === id ? null : id)}
       />
-      {settled && (
-        <StickerPanel
-          label={STICKER_SETS[focus].label}
-          stickers={STICKER_SETS[focus].stickers}
+      <div className="vignette" aria-hidden="true" />
+      {ready && started && (
+        <Tracker
+          found={foundSet}
+          visited={visitedSet}
+          total={ENTRIES.length}
+          focus={focus}
           selected={selected}
-          displayAll={displayAll}
-          onSelect={select}
-          onDisplayAll={setDisplayAll}
-          onOpenDocument={setOpenDoc}
+          enabled={!busy}
+          onGo={inspect}
+          onToggleAll={toggleAll}
+          onLetter={openLetter}
+          letterRead={letterRead}
+          late={!skipIntro}
         />
       )}
-      {settled && focus === 'bottle' && <p className="scroll-cue">Scroll</p>}
+      {note && <StickyNote key={note.id} note={note} onBack={closeNote} onOpenDocument={setOpenDoc} paused={openDoc !== null} />}
+      {letter && <Letter from={letter.from} onClose={() => setLetter(null)} holdAt={letterAt} />}
       <div className="hud">
-        {settled && (
+        {/* Where a spot has several entries, this leaves the spot; a note has its own BACK. */}
+        {settled && !note && (
           <button type="button" className="hud__button" onClick={back}>
             Back
           </button>
         )}
       </div>
       {openDoc && <DocumentViewer doc={openDoc} onClose={() => setOpenDoc(null)} />}
+      {ready && !skipIntro && <StartGate onStart={() => setStarted(true)} />}
+      <Loader onReady={() => setReady(true)} />
     </main>
   )
 }
