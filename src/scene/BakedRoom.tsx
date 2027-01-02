@@ -7,6 +7,7 @@ import baked from './baked.json'
 import { maskMaterial, outlineMaterial, outlineOpacity, outlineTransform } from './outline'
 import { NODE_SPOTS } from './spots'
 import { rig } from './rig'
+import { asset } from '../asset'
 import { watchFace } from './watchFace'
 
 /**
@@ -15,10 +16,10 @@ import { watchFace } from './watchFace'
  * group holding the light that falls on them. Everything is drawn as colour
  * x lightmap, with live reflections on top for the polish.
  */
-const MODEL = '/models/room.glb'
+const MODEL = asset('/models/room.glb')
 /** The Draco decoder is served from our own site, not a CDN. */
-const DRACO = '/draco/'
-const LIGHTMAPS = baked.groups.map((group) => `/models/lm_${group}.webp`)
+const DRACO = asset('/draco/')
+const LIGHTMAPS = baked.groups.map((group) => asset(`/models/lm_${group}.webp`))
 
 useGLTF.preload(MODEL, DRACO)
 

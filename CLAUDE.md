@@ -32,6 +32,7 @@ The room is modelled, lit and baked in Blender by the Python scripts in `blender
 - Never work on `main`. Create a branch named `justinli/<feature>/<subfeature>` (for example `justinli/landing/ipad-scene`) before the first edit.
 - Justin opens pull requests himself. Do not run `gh pr create`.
 - Commit or push only when asked.
+- `main` is the default branch and what GitHub Pages serves (https://justins-li.github.io/Personal-Website/): `.github/workflows/pages.yml` builds the site and deploys `dist/` on every push to `main`.
 
 ## Commands
 
@@ -72,6 +73,7 @@ Vite + React 19 + TypeScript. three.js through React Three Fiber v9 and drei v10
 - Baked materials are non-metallic flat colours or images (the bake stores diffuse light only). Glass is the exception: marked `realtime` in Blender and shaded live. A material marked `live` in Blender (`m["live"] = "watch"`) is swapped in `BakedRoom.tsx` for one the site draws itself (the watch's clock face).
 - Laptop lid coordinates: the hinge is the local z = 0 line; the lid lies flat over the keyboard when its rig angle is 0, so its back (with stickers) faces up when closed. The camera looks straight down from the front of the desk, so the stickers are turned half a turn in `Laptop.tsx` to read upright from there.
 - Keep per-frame work cheap: no per-frame texture uploads, no extra render passes (so no transmission materials, no postprocessing), one small live shadow map.
+- A file in `public/` is addressed through `asset()` (`src/asset.ts`), never by a bare path from the domain's root such as `'/models/room.glb'`: the site is served under `/Personal-Website/` on GitHub Pages, and Vite's `base` is relative (`./`) so the same build works there and at a root. URLs inside CSS are rewritten by Vite.
 - Assets must be local, the owner's, or public domain / CC0 / OFL. No runtime CDN fetches (so no drei `Text`; the Draco decoder is served from `public/draco/`).
 - Do not reproduce third-party characters or logos beyond the sticker images Justin supplied: the bottle has no maker's mark. The exceptions Justin asked for: the Harvard seal on the pennant (drawn by `blender/tools/make_wall_art.py` to match his photo) and the two posters made from images he supplied (an album cover and a Snoopy poster; sources in `reference/wall/`), and the artwork on his phone case, cut from his photo of it by `blender/tools/make_phone.py` (the case maker's wordmark is left off). Colognes, shoes, the watch, the monitor, the keyboard and packaging follow real products' shapes and colours but carry no brand marks.
 - The canvas uses three.js's neutral tone mapping (`GL` in `Scene.tsx`). The default (ACES) bleaches the baked sun patches from gold to cream.
